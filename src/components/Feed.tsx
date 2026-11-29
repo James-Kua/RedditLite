@@ -32,6 +32,7 @@ import TopPosterStatusBar from "./TopPosterStatusBar";
 import Masonry from "./Masonry";
 import { useMobileDetection } from "../utils/useMobileDetection";
 import PostStickied from "./PostStickied";
+import CrosspostFrame from "./CrosspostFrame";
 import { isRecentStickied, prioritizeStickied, STICKIED_MAX_AGE_MS } from "../utils/stickied";
 
 const NUM_TOP_POSTERS = 6;
@@ -101,6 +102,43 @@ const Feed: React.FC<FeedProps> = memo(({ subreddit, initialTime, initialSort })
 
     if (missing.every(Boolean)) hideUnavailableMedia(post);
   };
+
+  // `media` may be a crosspost's parent, whose media the crosspost itself often lacks;
+  // `owner` is the feed post that gets hidden if that media turns out to be gone.
+  const renderMedia = (media: Post, owner: FeedPost) =>
+    media.secure_media_embed?.content || media.secure_media_embed?.media_domain_url ? (
+      <SecureMediaEmbed
+        url_overridden_by_dest={media.url_overridden_by_dest}
+        {...media.secure_media_embed}
+      />
+    ) : media.secure_media ? (
+      <SecureMedia {...media.secure_media} />
+    ) : media.media_metadata ? (
+      <div className="relative mt-2">
+        {media.gallery_data ? (
+          <PostGallery
+            galleryData={media.gallery_data}
+            mediaMetadata={media.media_metadata}
+            post={media}
+            onAllImagesDeleted={() => hideUnavailableMedia(owner)}
+          />
+        ) : null}
+      </div>
+    ) : media.preview ? (
+      <PostPreview preview={media.preview} />
+    ) : media.url_overridden_by_dest ? (
+      isImage(media.url_overridden_by_dest) ? (
+        <img
+          src={media.url_overridden_by_dest}
+          alt="url_overridden_by_dest"
+          className="mt-4 max-w-full max-h-125 mx-auto rounded-lg"
+        />
+      ) : (
+        <FetchImage url={media.url_overridden_by_dest} />
+      )
+    ) : (
+      <Thumbnail thumbnail={media.thumbnail || ""} />
+    );
 
   const filteredPosts = useMemo(() => {
     const orderedPosts = prioritizeStickied(posts, recentStickiedPosts, now);
@@ -353,38 +391,12 @@ const Feed: React.FC<FeedProps> = memo(({ subreddit, initialTime, initialSort })
                       post.thumbnail === "spoiler" || post.thumbnail === "nsfw" || post.over_18 ? "blur-sm" : ""
                     }`}
                   >
-                    {post.mediaUnavailable ? null : post.secure_media_embed?.content || post.secure_media_embed?.media_domain_url ? (
-                      <SecureMediaEmbed
-                        url_overridden_by_dest={post.url_overridden_by_dest}
-                        {...post.secure_media_embed}
-                      />
-                    ) : post.secure_media ? (
-                      <SecureMedia {...post.secure_media} />
-                    ) : post.media_metadata ? (
-                      <div className="relative mt-2">
-                        {post.gallery_data ? (
-                          <PostGallery
-                            galleryData={post.gallery_data}
-                            mediaMetadata={post.media_metadata}
-                            post={post}
-                            onAllImagesDeleted={hideUnavailableMedia}
-                          />
-                        ) : null}
-                      </div>
-                    ) : post.preview ? (
-                      <PostPreview preview={post.preview} />
-                    ) : post.url_overridden_by_dest ? (
-                      isImage(post.url_overridden_by_dest) ? (
-                        <img
-                          src={post.url_overridden_by_dest}
-                          alt="url_overridden_by_dest"
-                          className="mt-4 max-w-full max-h-125 mx-auto rounded-lg"
-                        />
-                      ) : (
-                        <FetchImage url={post.url_overridden_by_dest} />
-                      )
+                    {post.mediaUnavailable ? null : post.crosspost_parent_list?.[0] ? (
+                      <CrosspostFrame parent={post.crosspost_parent_list[0]}>
+                        {renderMedia(post.crosspost_parent_list[0], post)}
+                      </CrosspostFrame>
                     ) : (
-                      <Thumbnail thumbnail={post.thumbnail || ""} />
+                      renderMedia(post, post)
                     )}
 
                     {post.poll_data && <PollData poll_data={post.poll_data} />}

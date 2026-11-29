@@ -24,6 +24,7 @@ import CreatedEditedLabel from "./CreatedEditedLabel";
 import SegmentedControl from "./SegmentedControl";
 import Masonry from "./Masonry";
 import { useMobileDetection } from "../utils/useMobileDetection";
+import CrosspostFrame from "./CrosspostFrame";
 
 export interface SearchPageProps {
   query: string;
@@ -127,6 +128,37 @@ const SearchPage: React.FC<SearchPageProps> = memo(({ query, sort: initialSort, 
     { label: "Sort by", options: searchSortOptions },
     { label: "Time", options: timeOptions },
   ];
+
+  // `media` is the post itself, or a crosspost's parent, whose media the crosspost often lacks.
+  const renderMedia = (media: Post) =>
+    media.secure_media_embed?.content || media.secure_media_embed?.media_domain_url ? (
+      <SecureMediaEmbed
+        url_overridden_by_dest={media.url_overridden_by_dest}
+        {...media.secure_media_embed}
+      />
+    ) : media.secure_media ? (
+      <SecureMedia {...media.secure_media} />
+    ) : media.media_metadata ? (
+      <div className="relative mt-2">
+        {media.gallery_data ? (
+          <PostGallery
+            galleryData={media.gallery_data}
+            mediaMetadata={media.media_metadata}
+            post={media}
+          />
+        ) : null}
+      </div>
+    ) : media.preview ? (
+      <PostPreview preview={media.preview} />
+    ) : media.url_overridden_by_dest && isImage(media.url_overridden_by_dest) ? (
+      <img
+        src={media.url_overridden_by_dest}
+        alt="url_overridden_by_dest"
+        className="mt-4 flex justify-center items-center max-w-full max-h-125 mx-auto border rounded-sm p-2 object-contain"
+      />
+    ) : (
+      <Thumbnail thumbnail={media.thumbnail || ""} />
+    );
 
   return (
     <div className="dark:bg-custom-black dark:text-white min-h-screen">
@@ -284,33 +316,12 @@ const SearchPage: React.FC<SearchPageProps> = memo(({ query, sort: initialSort, 
                     post.thumbnail === "spoiler" || post.thumbnail === "nsfw" || post.over_18 ? "blur-sm" : ""
                   }`}
                 >
-                  {post.secure_media_embed?.content || post.secure_media_embed?.media_domain_url ? (
-                    <SecureMediaEmbed
-                      url_overridden_by_dest={post.url_overridden_by_dest}
-                      {...post.secure_media_embed}
-                    />
-                  ) : post.secure_media ? (
-                    <SecureMedia {...post.secure_media} />
-                  ) : post.media_metadata ? (
-                    <div className="relative mt-2">
-                      {post.gallery_data ? (
-                        <PostGallery
-                          galleryData={post.gallery_data}
-                          mediaMetadata={post.media_metadata}
-                          post={post}
-                        />
-                      ) : null}
-                    </div>
-                  ) : post.preview ? (
-                    <PostPreview preview={post.preview} />
-                  ) : post.url_overridden_by_dest && isImage(post.url_overridden_by_dest) ? (
-                    <img
-                      src={post.url_overridden_by_dest}
-                      alt="url_overridden_by_dest"
-                      className="mt-4 flex justify-center items-center max-w-full max-h-125 mx-auto border rounded-sm p-2 object-contain"
-                    />
+                  {post.crosspost_parent_list?.[0] ? (
+                    <CrosspostFrame parent={post.crosspost_parent_list[0]}>
+                      {renderMedia(post.crosspost_parent_list[0])}
+                    </CrosspostFrame>
                   ) : (
-                    <Thumbnail thumbnail={post.thumbnail || ""} />
+                    renderMedia(post)
                   )}
                   {post.selftext_html && <SelfTextHtml selftext_html={post.selftext_html} truncateLines={10} />}
                   {post.url_overridden_by_dest && post.post_hint === "link" && (
