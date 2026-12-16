@@ -9,6 +9,7 @@ import { isRecentStickied, STICKIED_MAX_AGE_MS } from "../utils/stickied";
 const ARCTIC_SHIFT_BASE_URL = "https://arctic-shift.photon-reddit.com";
 const DEFAULT_PAGE_SIZE = 50;
 const TOP_SCAN_SEGMENTS = 10;
+const TOP_SCAN_CONCURRENCY = 3;
 const TOP_SCAN_REQUESTS_PER_SEGMENT = 14;
 const TOP_SCAN_MAX_WINDOW = 30 * 24 * 60 * 60;
 const TOP_RESULT_LIMIT = 100;
@@ -34,6 +35,7 @@ type ArcticShiftRuleGroup = {
 };
 
 type GetPostsOptions = {
+  signal?: AbortSignal;
   subreddit?: string;
   author?: string;
   query?: string;
@@ -58,7 +60,16 @@ type ArcticShiftUser = {
   };
 };
 
+export class ArcticShiftError extends Error {
+  constructor(public readonly status: number) {
+    super(`Arctic Shift request failed with status ${status}`);
+  }
+}
+
 export class RedditApiClient {
+  private static readonly pending = new Map<string, Promise<unknown[]>>();
+  private static readonly selectedPostKey = "reddit-lite-selected-post";
+
   private static rateLimited = false;
   private static toastShown = false;
   private static readonly TOAST_TIMEOUT = 3000;
@@ -79,25 +90,73 @@ export class RedditApiClient {
     return url.toString();
   }
 
-  private static async request<T>(path: string, params: Record<string, QueryValue> = {}): Promise<T[]> {
+  private static readSession<T>(key: string): T | undefined {
     try {
-      const response = await fetch(this.buildUrl(path, params), {
+      const saved = sessionStorage.getItem(key);
+      if (saved) {
+        const { expires, value } = JSON.parse(saved);
+        if (expires > Date.now()) return value;
+        sessionStorage.removeItem(key);
+      }
+    } catch {
+      // Storage is optional. A cache miss simply uses the API.
+    }
+  }
+
+  private static saveSession(key: string, value: unknown, ttl: number) {
+    try {
+      sessionStorage.setItem(key, JSON.stringify({ value, expires: Date.now() + ttl }));
+    } catch {
+      // Storage may be disabled or full.
+    }
+  }
+
+  private static request<T>(
+    path: string,
+    params: Record<string, QueryValue> = {},
+    errorDisplay: "toast" | "inline" = "toast",
+  ): Promise<T[]> {
+    const url = this.buildUrl(path, params);
+    const cacheMetadata = path === "/api/subreddits/rules" ||
+      (path === "/api/subreddits/search" && !!params.subreddit);
+    if (cacheMetadata) {
+      const cached = this.readSession<T[]>(url);
+      if (Array.isArray(cached)) return Promise.resolve(cached);
+    }
+
+    const pending = this.pending.get(url);
+    if (pending) return pending as Promise<T[]>;
+
+    const request = this.fetchData<T>(url, errorDisplay)
+      .then((items) => {
+        if (cacheMetadata && items.length) this.saveSession(url, items, 10 * 60_000);
+        return items;
+      })
+      .finally(() => this.pending.delete(url));
+    this.pending.set(url, request);
+    return request;
+  }
+
+  private static async fetchData<T>(url: string, errorDisplay: "toast" | "inline"): Promise<T[]> {
+    try {
+      const response = await fetch(url, {
+        cache: errorDisplay === "inline" ? "no-cache" : "default",
         headers: {
           accept: "application/json",
         },
-        cache: "no-store",
       });
 
       if (!response.ok) {
         this.rateLimited = response.status === 429;
-        throw new Error(`Arctic Shift request failed with status ${response.status}`);
+        throw new ArcticShiftError(response.status);
       }
 
       this.rateLimited = false;
       const payload = (await response.json()) as ArcticShiftResponse<T>;
       return payload.data ?? [];
     } catch (error) {
-      const message = this.rateLimited
+      if (errorDisplay === "inline") throw error;
+      const message = error instanceof ArcticShiftError && error.status === 429
         ? "Arctic Shift rate limit exceeded. Please retry in a few minutes."
         : "Arctic Shift is unavailable. Please try again later.";
       this.debounceAlert(message);
@@ -150,69 +209,60 @@ export class RedditApiClient {
     return duration ? Math.floor(Date.now() / 1000) - duration : undefined;
   }
 
-  /**
-   * Pages one slice of the time window from newest to oldest, recording every
-   * score it sees. Stops at the slice boundary, when the feed runs dry, or once
-   * the request budget is spent — a spent budget means the slice was too busy
-   * to scan fully, so the ranking becomes a sample of it rather than the whole.
-   */
-  private static async scanSegment(
-    options: GetPostsOptions,
-    bounds: { after: number; before: number },
-    scores: Map<string, number>,
-  ) {
-    let before = bounds.before;
-
-    for (let request = 0; request < TOP_SCAN_REQUESTS_PER_SEGMENT; request += 1) {
-      const items = await this.request<ScoredPostRef>("/api/posts/search", {
-        subreddit: options.subreddit,
-        author: options.author,
-        after: bounds.after,
-        before,
-        sort: "desc",
-        limit: "auto",
-        fields: "id,score,created_utc",
-      });
-
-      if (items.length === 0) break;
-
-      items.forEach((item) => scores.set(item.id, item.score));
-
-      const oldest = items[items.length - 1].created_utc;
-      if (oldest >= before) break;
-
-      before = oldest;
-      if (oldest <= bounds.after) break;
-    }
-  }
-
-  /**
-   * Arctic Shift can only sort by `created_utc`, so a score ranking has to be
-   * built client side by walking the whole time window. The walk asks for ids
-   * and scores only (a few KB per request) and full posts are hydrated later,
-   * one page at a time. The window is split into segments scanned in parallel:
-   * it keeps the wall time down, and when a subreddit is too busy to scan
-   * exhaustively the shortfall is spread evenly across the window instead of
-   * lopping off everything older than the first few days.
-   */
+  // Scan across segment boundaries in one request when traffic is light.
+  // On busy feeds retain the per-segment budget so older posts get sampled.
   private static async scanWindowByScore(options: GetPostsOptions): Promise<string[]> {
     const now = Math.floor(Date.now() / 1000);
     const start = this.afterForTime(options.time ?? "all") ?? now - TOP_SCAN_MAX_WINDOW;
     const segment = Math.ceil((now - start) / TOP_SCAN_SEGMENTS);
     const scores = new Map<string, number>();
+    const scanPage = async (after: number, before: number) => {
+      options.signal?.throwIfAborted();
+      const items = await this.request<ScoredPostRef>("/api/posts/search", {
+        subreddit: options.subreddit,
+        author: options.author,
+        after,
+        before,
+        sort: "desc",
+        limit: "auto",
+        fields: "id,score,created_utc",
+      });
+      items.forEach((item) => scores.set(item.id, item.score));
+      // The smallest full auto page contains 100 posts.
+      const oldest = items[items.length - 1]?.created_utc;
+      return items.length >= 100 && oldest < before ? oldest : after;
+    };
 
-    await Promise.all(
-      Array.from({ length: TOP_SCAN_SEGMENTS }, (_, index) =>
-        this.scanSegment(
-          options,
-          {
-            after: start + index * segment,
-            before: index === TOP_SCAN_SEGMENTS - 1 ? now : start + (index + 1) * segment,
-          },
-          scores,
-        ),
-      ),
-    );
+    // Small feeds can cross several segments in one page. Switch to bounded
+    // parallel scans only when one page covers less than a segment.
+    let before = now;
+    while (before > start) {
+      const next = await scanPage(start, before);
+      const dense = before - next < segment;
+      before = next;
+      if (dense) break;
+    }
+
+    if (before > start) {
+      let nextSegment = Math.ceil((before - start) / segment) - 1;
+      let stopped = false;
+      const scanRemaining = async () => {
+        while (!stopped && nextSegment >= 0) {
+          const index = nextSegment--;
+          const after = start + index * segment;
+          let cursor = Math.min(before, after + segment);
+          for (let page = 0; page < TOP_SCAN_REQUESTS_PER_SEGMENT && cursor > after && !stopped; page += 1) {
+            cursor = await scanPage(after, cursor);
+          }
+        }
+      };
+      try {
+        await Promise.all(Array.from({ length: TOP_SCAN_CONCURRENCY }, scanRemaining));
+      } catch (error) {
+        stopped = true;
+        throw error;
+      }
+    }
 
     return [...scores]
       .sort(([, leftScore], [, rightScore]) => rightScore - leftScore)
@@ -226,6 +276,7 @@ export class RedditApiClient {
    */
   private static async getTopPosts(options: GetPostsOptions): Promise<ArcticShiftPage<Post>> {
     const ranking = (await this.scanWindowByScore(options)).slice(0, TOP_RESULT_LIMIT);
+    options.signal?.throwIfAborted();
 
     if (ranking.length === 0) {
       return { items: [], nextCursor: null };
@@ -268,15 +319,15 @@ export class RedditApiClient {
     return this.page(visibleItems, items, limit);
   }
 
-  static async getRecentStickiedPosts(subreddit: string): Promise<Post[]> {
+  static async getRecentStickiedPosts(subreddit: string, before?: number, signal?: AbortSignal): Promise<Post[]> {
     const now = Date.now();
     const after = Math.floor((now - STICKIED_MAX_AGE_MS) / 1000);
     const pinned: Post[] = [];
-    let before: number | undefined;
 
-    // Stickied is a response field, not a supported search filter. Scan only
-    // the last 24 hours, independently of the feed's selected sort and window.
+    // The newest feed may already cover part or all of the last 24 hours.
+    if (before !== undefined && before <= after) return [];
     while (true) {
+      signal?.throwIfAborted();
       const items = await this.request<Post>("/api/posts/search", {
         subreddit, after, before, sort: "desc", limit: 100, md2html: true,
       });
@@ -289,11 +340,30 @@ export class RedditApiClient {
     return [...new Map(pinned.map((post) => [post.id, post])).values()];
   }
 
+  // Card links navigate to a new document. Carry just the selected post across
+  // that navigation, with a short expiry for abandoned clicks.
+  static rememberSelectedPost(post: Post) {
+    this.saveSession(this.selectedPostKey, post, 60_000);
+  }
+
   static async getPost(postId: string): Promise<Post | undefined> {
+    const selected = this.readSession<Post>(this.selectedPostKey);
+    if (selected?.id === postId && selected.title && !this.isRemovedPost(selected)) {
+      // StrictMode can start the same navigation twice in one turn.
+      queueMicrotask(() => {
+        try {
+          sessionStorage.removeItem(this.selectedPostKey);
+        } catch {
+          // A blocked storage write should not prevent rendering.
+        }
+      });
+      return selected;
+    }
+
     const posts = await this.request<Post>("/api/posts/ids", {
       ids: postId,
       md2html: true,
-    });
+    }, "inline");
     return posts.find((post) => !this.isRemovedPost(post));
   }
 
@@ -303,7 +373,7 @@ export class RedditApiClient {
       parent_id: commentId,
       limit: 9999,
       md2html: true,
-    });
+    }, "inline");
 
     return tree.filter((item) => item.kind === "t1").map((item) => item.data);
   }
@@ -325,15 +395,11 @@ export class RedditApiClient {
     if (postIds.length === 0) return visibleComments;
 
     try {
-      const batches = Array.from({ length: Math.ceil(postIds.length / 50) }, (_, index) =>
-        postIds.slice(index * 50, (index + 1) * 50),
-      );
-      const posts = (await Promise.all(batches.map((ids) =>
-        this.request<Pick<Post, "id" | "title">>("/api/posts/ids", {
-          ids: ids.join(","),
-          fields: "id,title",
-        }),
-      ))).flat();
+      // The comments page contains at most 100 posts, within the 500-ID limit.
+      const posts = await this.request<Pick<Post, "id" | "title">>("/api/posts/ids", {
+        ids: postIds.join(","),
+        fields: "id,title",
+      });
       const titles = new Map(posts.map((post) => [post.id, post.title]));
 
       return visibleComments.map((comment) => ({

@@ -288,7 +288,11 @@ const UserPost: React.FC<UserPostProps> = memo(({ username }) => {
                     </a>
                   )}
                   <CreatedEditedLabel created={post.created} edited={post.edited} />
-                  <a href={`${post.permalink ?? post.link_permalink}`} className="block mt-2 group">
+                  <a
+                    href={post.permalink ?? post.link_permalink}
+                    onClick={() => RedditApiClient.rememberSelectedPost(post)}
+                    className="block mt-2 group"
+                  >
                     <h2 className="text-lg font-bold dark:text-white group-hover:underline">
                       {decode(post.title ?? "")}
                     </h2>

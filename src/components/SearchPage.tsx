@@ -50,7 +50,7 @@ const SearchPage: React.FC<SearchPageProps> = memo(({ query, sort: initialSort, 
   const isMobile = useMobileDetection();
 
   const fetchPosts = useCallback(() => {
-    if (!hasMore || !userQuery || !subreddit) return;
+    if (!cursor || !hasMore || !userQuery || !subreddit) return;
 
     RedditApiClient.getPosts({
       subreddit,
@@ -74,7 +74,7 @@ const SearchPage: React.FC<SearchPageProps> = memo(({ query, sort: initialSort, 
     } else {
       setSearchSubreddits([]);
     }
-  }, [userQuery, sort]);
+  }, [userQuery]);
 
   useEffect(() => {
     fetchSubredditSuggestions();
@@ -119,10 +119,11 @@ const SearchPage: React.FC<SearchPageProps> = memo(({ query, sort: initialSort, 
       }
     }, options);
 
-    if (observer.current && sentinel.current) {
+    if (sentinel.current && cursor && hasMore) {
       observer.current.observe(sentinel.current);
     }
-  }, [fetchPosts, hasMore]);
+    return () => observer.current?.disconnect();
+  }, [fetchPosts, hasMore, cursor]);
 
   const filterOptions = [
     { label: "Sort by", options: searchSortOptions },
@@ -257,6 +258,9 @@ const SearchPage: React.FC<SearchPageProps> = memo(({ query, sort: initialSort, 
             {posts.map((post) => (
               <a
                 href={parsePermalink(post.permalink)}
+                onClick={(event) => {
+                  if (!event.defaultPrevented) RedditApiClient.rememberSelectedPost(post);
+                }}
                 key={post.id}
                 className="block bg-slate-200 dark:bg-neutral-800 shadow-md rounded-xl p-2 w-full mx-auto prose prose-sm text-gray-700 dark:text-gray-300 prose-headings:font-semibold prose-headings:text-xl"
               >

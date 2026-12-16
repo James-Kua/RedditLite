@@ -159,21 +159,6 @@ const Feed: React.FC<FeedProps> = memo(({ subreddit, initialTime, initialSort })
   }, [posts, recentStickiedPosts, now]);
 
   useEffect(() => {
-    let active = true;
-    setRecentStickiedPosts([]);
-    setNow(Date.now());
-    RedditApiClient.getRecentStickiedPosts(subreddit)
-      .then((items) => {
-        if (active) {
-          setRecentStickiedPosts(items);
-          setNow(Date.now());
-        }
-      })
-      .catch(() => { /* RedditApiClient reports request failures. */ });
-    return () => { active = false; };
-  }, [subreddit]);
-
-  useEffect(() => {
     const authorCounts: { [key: string]: number } = {};
     filteredPosts.forEach((post) => {
       authorCounts[post.author] = (authorCounts[post.author] || 0) + 1;
@@ -191,18 +176,33 @@ const Feed: React.FC<FeedProps> = memo(({ subreddit, initialTime, initialSort })
     const target = sentinel.current;
     if (!target) return;
 
-    let active = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     let cursor: string | null = null;
     let loading = false;
 
     setPosts([]);
+    setRecentStickiedPosts([]);
+    const coversRecent = sort === "newest" && time !== "hour";
+    const loadPins = (before?: number) => {
+      RedditApiClient.getRecentStickiedPosts(subreddit, before, signal)
+        .then((items) => {
+          if (!signal.aborted) {
+            setRecentStickiedPosts(items);
+            setNow(Date.now());
+          }
+        })
+        .catch(() => { /* RedditApiClient reports request failures. */ });
+    };
+    if (!coversRecent) loadPins();
 
     const loadPage = async () => {
       loading = true;
       try {
-        const { items, nextCursor } = await RedditApiClient.getPosts({ subreddit, sort, time, cursor });
-        if (!active) return;
+        const { items, nextCursor } = await RedditApiClient.getPosts({ subreddit, sort, time, cursor, signal });
+        if (signal.aborted) return;
 
+        if (coversRecent && !cursor && nextCursor) loadPins(Number(nextCursor));
         setNow(Date.now());
         setPosts((previous) => {
           const existingIds = new Set(previous.map((post) => post.id));
@@ -220,14 +220,14 @@ const Feed: React.FC<FeedProps> = memo(({ subreddit, initialTime, initialSort })
 
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (active && entry.isIntersecting && !loading) void loadPage();
+        if (!signal.aborted && entry.isIntersecting && !loading) void loadPage();
       },
       { rootMargin: "0px 0px 400px" },
     );
     void loadPage();
 
     return () => {
-      active = false;
+      controller.abort();
       observer.disconnect();
     };
   }, [subreddit, sort, time]);
@@ -376,7 +376,11 @@ const Feed: React.FC<FeedProps> = memo(({ subreddit, initialTime, initialSort })
                 </div>
                 <CreatedEditedLabel created={post.created} edited={post.edited} />
 
-                <a href={parsePermalink(post.permalink)} className="block mt-2 group">
+                <a
+                  href={parsePermalink(post.permalink)}
+                  onClick={() => RedditApiClient.rememberSelectedPost(post)}
+                  className="block mt-2 group"
+                >
                   <h2 className="text-lg font-bold dark:text-white group-hover:underline">
                     {decode(post.title)}
                   </h2>
