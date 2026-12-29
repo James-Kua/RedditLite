@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { METAFY_API_URL, METAFY_ENABLED } from "../utils/metafy";
 
 type LinkPreviewData = {
   title?: string;
@@ -29,7 +30,6 @@ const IMAGE_URL_PATTERN = /\.(avif|gif|jpe?g|png|webp)(\?.*)?$/i;
 const UNSAFE_PROTOCOL_PATTERN = /^(?:javascript|data|vbscript):/i;
 const PREVIEW_WIDTH = 352;
 const PREVIEW_HEIGHT = 320;
-const DEFAULT_PREVIEW_API_URL = "https://metafy-sigma.vercel.app/api";
 
 function getHostnameLabel(hostname: string) {
   return hostname.replace(/^www\./, "");
@@ -182,14 +182,14 @@ function normalizeHoveredLink(href: string): HoveredLink | null {
     description: isRelativeHref || redditLabel ? pathname : parsedUrl.toString(),
     label: isImageLink ? "Image link" : redditLabel ? "Reddit link" : isSameOrigin ? "Internal link" : "External link",
     image: isImageLink ? parsedUrl.toString() : undefined,
-    canFetchPreview: Boolean(!isImageLink && !isSameOrigin && !isRelativeHref),
+    canFetchPreview: !isImageLink && !isSameOrigin && !isRelativeHref,
   };
 }
 
 const HoveredLinkPreview = ({
   children,
   className,
-  previewApiUrl = DEFAULT_PREVIEW_API_URL,
+  previewApiUrl,
 }: HoveredLinkPreviewProps) => {
   const contentRef = useRef<HTMLDivElement>(null);
   const previewCacheRef = useRef<Map<string, LinkPreviewData>>(new Map());
@@ -227,7 +227,7 @@ const HoveredLinkPreview = ({
       setHoveredLink(normalizedLink);
       setPreviewPosition(clampPreviewPosition(event.clientX, event.clientY));
 
-      if (!normalizedLink.canFetchPreview || !normalizedLink.fetchUrl) {
+      if (!METAFY_ENABLED || !normalizedLink.canFetchPreview || !normalizedLink.fetchUrl) {
         setPreviewData(null);
         return;
       }
@@ -240,7 +240,7 @@ const HoveredLinkPreview = ({
 
       setPreviewData(null);
 
-      fetch(`${previewApiUrl}?url=${encodeURIComponent(normalizedLink.fetchUrl)}`)
+      fetch(`${previewApiUrl ?? METAFY_API_URL}?url=${encodeURIComponent(normalizedLink.fetchUrl)}`)
         .then((response) => response.json())
         .then((data: LinkPreviewData) => {
           previewCacheRef.current.set(normalizedLink.fetchUrl as string, data);
@@ -287,11 +287,12 @@ const HoveredLinkPreview = ({
     };
   }, [previewApiUrl]);
 
-  const isPreviewLoading = Boolean(hoveredLink?.canFetchPreview && previewData === null);
+  const canFetchPreview = METAFY_ENABLED && hoveredLink?.canFetchPreview;
+  const isPreviewLoading = canFetchPreview && previewData === null;
   const previewImage = previewData?.image || previewData?.logo || hoveredLink?.image;
   const previewTitle = previewData?.title || hoveredLink?.title || "";
   const previewDescription =
-    previewData?.description || (!hoveredLink?.canFetchPreview ? hoveredLink?.description : "");
+    previewData?.description || (!canFetchPreview ? hoveredLink?.description : "");
   const previewSubtitle = getPreviewSubtitle(previewData?.url, hoveredLink?.subtitle);
   const previewSource = previewSubtitle || hoveredLink?.title;
   const previewInitial = getInitials(previewTitle || hoveredLink?.label || "Link");

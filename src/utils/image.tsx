@@ -1,15 +1,18 @@
 import { useEffect, useState } from "react";
+import { METAFY_API_URL, METAFY_ENABLED } from "./metafy";
 
 export const FetchImage = ({ url }: { url: string }) => {
   const [image, setImage] = useState<string | null>(null);
   const [hasError, setHasError] = useState(false);
 
   useEffect(() => {
+    if (!METAFY_ENABLED) return;
+
     let isMounted = true;
 
     const fetchImage = async () => {
       try {
-        const response = await fetch(`https://metafy-sigma.vercel.app/api?url=${url}`);
+        const response = await fetch(`${METAFY_API_URL}?url=${url}`);
         const data = await response.json();
 
         if (!isMounted) return;

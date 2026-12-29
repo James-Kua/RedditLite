@@ -1,23 +1,17 @@
+// No "Top" here: ranking by score means scanning the whole window, and Arctic
+// Shift puts keyword searches on a 5 requests/minute rate limit.
 export const searchSortOptions = [
-  { key: "Relevance", value: "relevance" },
-  { key: "Hot", value: "hot" },
-  { key: "Top", value: "top" },
-  { key: "New", value: "new" },
-  { key: "Most Comments", value: "comments" },
+  { key: "Newest", value: "newest" },
+  { key: "Oldest", value: "oldest" },
 ];
 
 export const subredditSortOptions = [
-  { key: "Hot", value: "hot" },
-  { key: "New", value: "new" },
+  { key: "Newest", value: "newest" },
+  { key: "Oldest", value: "oldest" },
   { key: "Top", value: "top" },
-  { key: "Rising", value: "rising" },
 ];
 
 export const commentSortOptions = [
-  { key: "Best", value: "best" },
-  { key: "Top", value: "top" },
-  { key: "New", value: "new" },
-  { key: "Controversial", value: "controversial" },
-  { key: "Old", value: "old" },
-  { key: "Q&A", value: "qa" },
+  { key: "Newest", value: "newest" },
+  { key: "Oldest", value: "oldest" },
 ];
