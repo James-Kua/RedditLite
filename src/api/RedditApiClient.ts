@@ -2,7 +2,6 @@ import { toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 
 export class RedditApiClient {
-  private static rateLimited: boolean = false;
   private static toastShown: boolean = false;
   private static readonly TOAST_TIMEOUT: number = 3000;
 
@@ -21,7 +20,6 @@ export class RedditApiClient {
 
 
       if (response.ok) {
-        this.rateLimited = false;
         return response;
       }
     } catch (error) {
@@ -33,10 +31,6 @@ export class RedditApiClient {
 
       return null;
     }
-  }
-
-  static isRateLimited(): boolean {
-    return this.rateLimited;
   }
 
   private static debounceAlert(message: string): void {
