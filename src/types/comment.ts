@@ -19,11 +19,6 @@ export type Comment = {
   controversiality?: number;
 };
 
-export interface Children {
-  kind: string
-  data: Comment;
-}
-
 export interface Data2 {
   children: Children2[]
 }

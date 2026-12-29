@@ -70,7 +70,6 @@ export class RedditApiClient {
   private static readonly pending = new Map<string, Promise<unknown[]>>();
   private static readonly selectedPostKey = "reddit-lite-selected-post";
 
-  private static rateLimited = false;
   private static toastShown = false;
   private static readonly TOAST_TIMEOUT = 3000;
 
@@ -147,11 +146,9 @@ export class RedditApiClient {
       });
 
       if (!response.ok) {
-        this.rateLimited = response.status === 429;
         throw new ArcticShiftError(response.status);
       }
 
-      this.rateLimited = false;
       const payload = (await response.json()) as ArcticShiftResponse<T>;
       return payload.data ?? [];
     } catch (error) {
@@ -456,10 +453,6 @@ export class RedditApiClient {
       snoovatar_img: "",
       comment_karma: user._meta?.comment_karma ?? 0,
     };
-  }
-
-  static isRateLimited(): boolean {
-    return this.rateLimited;
   }
 
   private static debounceAlert(message: string): void {
